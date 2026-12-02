@@ -1,0 +1,21 @@
+[package]
+name = "reko-lib"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "ReLib — shared appearance, Wayland blur, motion, and D-Bus utilities for JAMeWi, JANODI, and ReCircles"
+license = "MIT"
+
+[features]
+default = ["wayland-blur", "config-watch"]
+wayland-blur = ["dep:gtk", "dep:wayland-client", "dep:wayland-protocols"]
+config-watch = ["dep:gtk"]
+island-peer = ["dep:gtk"]
+notification-history = ["dep:gtk"]
+
+[dependencies]
+gtk = { version = "0.18", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wayland-client = { version = "0.31", features = ["system"], optional = true }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"], optional = true }
