@@ -8,6 +8,7 @@ Shared Rust library (`reko-lib`, imported in Rust as `reko_lib`) for **JAMeWi**,
 | ---------------------- | ------------------------------ | ------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `appearance`           | *(always on)* + `config-watch` | Yes     | All three         | Shared `reko.json` appearance config (including on/off `blur` and separate `translucency`), built-in and local theme parsing, `Palette` resolution, frosted-glass `Material` opacity math, and optional live `ConfigWatcher`.      |
 | `motion`               | *(always on)*                  | Yes     | All three         | Closed-form critically damped / underdamped `Spring` physics and refresh-rate-independent interpolation (`lerp`, `smoothstep`, `ease`, `exp_blend`, `ease_dt`).                                                                    |
+| `snake_progress`       | `snake-progress`               | No      | JAMeWi, JANODI    | Cairo renderer, wave shape, and animation for the wavy progress indicator. |
 | `wayland_blur`         | `wayland-blur`                 | Yes     | All three         | Per-surface live Wayland blur via `ext_background_effect_manager_v1` on GTK's Wayland connection (zero idle polling) plus scanline rounded-rectangle Cairo region helpers.                                                         |
 | `island_peer`          | `island-peer`                  | No      | JAMeWi, JANODI    | Session D-Bus state exchange (`IslandSlotState`, `PeerWatcher`) and shared dual-island placement math (side-by-side and beneath a minimized top-docked peer).                                                                      |
 | `notification_history` | `notification-history`         | No      | JANODI, ReCircles | Shared `HistoryEntry` / `NotificationUrgency` JSON format, `dev.rekosk.Janodi` D-Bus client (`is_running`, `list`, `get_count`, `remove`, `remove_many`, `clear_history`, `hide_active`), live `HistoryWatcher`, and icon loaders. |
@@ -20,10 +21,10 @@ Example:
 
 ```toml
 # JAMeWi
-reko-lib = { git = "https://github.com/<owner>/<repo>", features = ["island-peer"] }
+reko-lib = { git = "https://github.com/<owner>/<repo>", features = ["island-peer", "snake-progress"] }
 
 # JANODI
-reko-lib = { git = "https://github.com/<owner>/<repo>", features = ["island-peer", "notification-history"] }
+reko-lib = { git = "https://github.com/<owner>/<repo>", features = ["island-peer", "notification-history", "snake-progress"] }
 
 # ReCircles
 reko-lib = { git = "https://github.com/<owner>/<repo>", features = ["notification-history"] }

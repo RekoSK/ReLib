@@ -14,6 +14,8 @@
 //!   between JAMeWi and JANODI.
 //! - [`notification_history`] (`notification-history` feature): shared notification-history data
 //!   format and `dev.rekosk.Janodi` D-Bus client/watcher for JANODI and ReCircles.
+//! - [`snake_progress`] (`snake-progress` feature): wavy progress rendering and animation for
+//!   JAMeWi and JANODI.
 
 pub mod appearance;
 pub mod error;
@@ -27,5 +29,8 @@ pub mod island_peer;
 
 #[cfg(feature = "notification-history")]
 pub mod notification_history;
+
+#[cfg(feature = "snake-progress")]
+pub mod snake_progress;
 
 pub use error::Error;

@@ -12,6 +12,7 @@ wayland-blur = ["dep:gtk", "dep:wayland-client", "dep:wayland-protocols"]
 config-watch = ["dep:gtk"]
 island-peer = ["dep:gtk"]
 notification-history = ["dep:gtk"]
+snake-progress = ["dep:gtk"]
 
 [dependencies]
 gtk = { version = "0.18", optional = true }
