@@ -47,3 +47,5 @@ cargo test --no-default-features
 ReLib is licensed under the [MIT License](LICENSE).
 
 Copyright © 2026 Andrej "Reko" Revák.
+
+Third-party licenses and redistribution details are in [LICENSES](LICENSES/README.md).
