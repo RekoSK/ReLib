@@ -9,7 +9,54 @@ use crate::appearance::Rgb;
 use crate::motion::{Spring, lerp, smoothstep};
 
 const WAVE_CYCLES_PER_SECOND: f64 = 0.95;
-const SWEEP_INTERVAL: f64 = 1.1;
+const SWEEP_DURATION: f64 = 1.8;
+
+// Material's disjoint timing, in track order. Each pair is the tail and head of a wave.
+const SWEEP_EDGES: [(SweepEdge, SweepEdge); 2] = [
+    (
+        SweepEdge::new(1.267, SWEEP_DURATION, 0.20, 0.80),
+        SweepEdge::new(1.000, 1.567, 0.40, 1.00),
+    ),
+    (
+        SweepEdge::new(0.333, 1.183, 0.00, 0.65),
+        SweepEdge::new(0.000, 0.750, 0.10, 0.45),
+    ),
+];
+
+#[derive(Clone, Copy)]
+struct SweepEdge {
+    start: f64,
+    end: f64,
+    x1: f64,
+    x2: f64,
+}
+
+impl SweepEdge {
+    const fn new(start: f64, end: f64, x1: f64, x2: f64) -> Self {
+        Self { start, end, x1, x2 }
+    }
+
+    fn position(self, elapsed: f64) -> f64 {
+        let time = ((elapsed - self.start) / (self.end - self.start)).clamp(0.0, 1.0);
+        if time == 0.0 || time == 1.0 {
+            return time;
+        }
+
+        // Solve the time coordinate of cubic-bezier(x1, 0, x2, 1), then sample its position.
+        let (mut lower, mut upper) = (0.0, 1.0);
+        for _ in 0..20 {
+            let t = (lower + upper) * 0.5;
+            let rest = 1.0 - t;
+            let x = t * (3.0 * rest * (rest * self.x1 + t * self.x2) + t * t);
+            if x < time {
+                lower = t;
+            } else {
+                upper = t;
+            }
+        }
+        smoothstep(0.0, 1.0, (lower + upper) * 0.5)
+    }
+}
 
 /// Displayed progress and traveling-wave phase. The caller decides when the wave is visible
 /// and whether to animate, and supplies frame times in seconds.
@@ -62,30 +109,39 @@ impl SnakeMotion {
 
 /// Animation clock for an indeterminate bar. The default pose is also suitable for
 /// reduced motion. Pass this clock to [`SnakeBar::draw_indeterminate`].
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct SnakeSweep {
     elapsed: f64,
+}
+
+impl Default for SnakeSweep {
+    fn default() -> Self {
+        // Start with the short wave visible near the middle, including when motion is disabled.
+        Self { elapsed: 1.47 }
+    }
 }
 
 impl SnakeSweep {
     /// Advance by seconds while visible and animations are allowed. Returns whether to keep ticking.
     pub fn advance(&mut self, dt: f64, running: bool) -> bool {
         if running && dt.is_finite() && dt > 0.0 {
-            self.elapsed = (self.elapsed + dt).rem_euclid(SWEEP_INTERVAL);
+            self.elapsed = (self.elapsed + dt).rem_euclid(SWEEP_DURATION);
         }
         running
     }
 
-    fn segments(&self) -> impl Iterator<Item = (f64, Range<f64>)> {
-        let phase = self.elapsed / (2.0 * SWEEP_INTERVAL);
-        [phase, phase + 0.5].into_iter().filter_map(|phase| {
-            // Stagger the waves by half a trip. Each one wraps beyond the ends of the track.
-            let center = lerp(-0.15, 1.15, phase);
-            let half_length = lerp(0.06, 0.14, (phase * TAU * 0.5).sin().powi(2));
-            let start = (center - half_length).max(0.0);
-            let end = (center + half_length).min(1.0);
-            (end > start).then_some((center, start..end))
+    fn segments(&self) -> impl Iterator<Item = Range<f64>> {
+        SWEEP_EDGES.into_iter().filter_map(|(tail, head)| {
+            let start = tail.position(self.elapsed);
+            let end = head.position(self.elapsed);
+            (end > start).then_some(start..end)
         })
+    }
+
+    fn wave_phase(&self) -> f64 {
+        // Let the crests drift independently of the ends. Two wavelengths per loop keep
+        // the phase continuous when the sweep restarts.
+        2.0 * TAU * self.elapsed / SWEEP_DURATION
     }
 }
 
@@ -143,8 +199,9 @@ impl SnakeBar {
         };
         bar.with_stroke(cr, |stroke_width| {
             let gap = lerp(4.5, 5.5, bar.expansion).min(bar.width * 0.05);
+            let phase = sweep.wave_phase();
             let mut track_start = 0.0;
-            for (center, segment) in sweep.segments() {
+            for segment in sweep.segments() {
                 let start = segment.start * bar.width;
                 let end = segment.end * bar.width;
                 let length = end - start;
@@ -152,7 +209,6 @@ impl SnakeBar {
                 let edge_alpha = smoothstep(0.0, stroke_width, length);
                 bar.stroke_track(cr, track_start, start - gap * edge_alpha)?;
                 let steps = ((length / 1.4).ceil() as usize).clamp(2, 260);
-                let phase = center * bar.width / bar.wave.wavelength * TAU;
                 bar.stroke_wave(cr, start..end, steps, phase, 1.0, edge_alpha)?;
                 track_start = end + gap * edge_alpha;
             }
@@ -264,25 +320,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn indeterminate_waves_advance_pause_and_wrap_outside_the_track() {
-        let mut sweep = SnakeSweep::default();
-        let resting: Vec<_> = sweep.segments().collect();
-        assert_eq!(resting.len(), 1);
-        assert!(sweep.advance(SWEEP_INTERVAL * 0.25, true));
-        let moving: Vec<_> = sweep.segments().collect();
-        assert_eq!(moving.len(), 2);
-        assert!(moving[1].0 > resting[0].0);
-        assert!(moving[0].1.end < moving[1].1.start);
-        assert!(!sweep.advance(0.5, false));
-        assert_eq!(sweep.segments().collect::<Vec<_>>(), moving);
+    fn indeterminate_waves_ease_stretch_and_contract_at_different_speeds() {
+        let segment_at = |elapsed| SnakeSweep { elapsed }.segments().next().unwrap();
+        let first = segment_at(0.04);
+        let second = segment_at(0.08);
+        assert_eq!(first.start, 0.0);
+        assert_eq!(second.start, 0.0);
+        assert!(second.end - first.end > first.end);
 
-        sweep.advance(SWEEP_INTERVAL * 0.75 - 0.00001, true);
-        let before_wrap: Vec<_> = sweep.segments().collect();
-        sweep.advance(0.00002, true);
-        let after_wrap: Vec<_> = sweep.segments().collect();
-        assert_eq!(before_wrap.len(), 1);
-        assert_eq!(after_wrap.len(), 1);
-        assert!((before_wrap[0].0 - after_wrap[0].0).abs() < 0.0001);
+        let stretched = segment_at(0.44);
+        let catching_up = segment_at(0.92);
+        let short_wave = segment_at(1.47);
+        assert!(stretched.end - stretched.start > 0.55);
+        assert_eq!(catching_up.end, 1.0);
+        assert!(catching_up.start > 0.80);
+        assert!(short_wave.end - short_wave.start < stretched.end - stretched.start);
+
+        let overlap: Vec<_> = SnakeSweep { elapsed: 1.10 }.segments().collect();
+        assert_eq!(overlap.len(), 2);
+        assert!(overlap[0].end < overlap[1].start);
+    }
+
+    #[test]
+    fn indeterminate_waves_pause_and_wrap_only_at_the_ends() {
+        let mut sweep = SnakeSweep::default();
+        let resting = sweep.segments().next().unwrap();
+        let phase = sweep.wave_phase();
+        assert!(resting.start > 0.0 && resting.end < 1.0);
+        assert!(!sweep.advance(0.5, false));
+        assert_eq!(sweep.segments().next().unwrap(), resting);
+        assert_eq!(sweep.wave_phase(), phase);
+
+        let dt = 0.00001;
+        sweep.elapsed = SWEEP_DURATION - dt;
+        assert!(sweep.segments().next().unwrap().start > 0.999);
+        let before_wrap = sweep.wave_phase().sin();
+        assert!(sweep.advance(2.0 * dt, true));
+        assert!(sweep.segments().next().unwrap().end < 0.001);
+        assert!((sweep.wave_phase().sin() - before_wrap).abs() < 0.001);
     }
 
     #[test]
