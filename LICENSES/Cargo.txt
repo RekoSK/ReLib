@@ -1,4 +1,4 @@
-Cargo dependency notices for reko-lib 1.0.0
+Cargo dependency notices for reko-lib 1.1.0
 
 Targets: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 Includes build dependencies and all optional features in this resolution.
@@ -40,8 +40,8 @@ cairo-sys-rs 0.18.2  |  MIT
   Authors (Cargo.toml): The gtk-rs Project Developers
   [f9c4c77baa38] LICENSE
 
-cc 1.13.0  |  MIT OR Apache-2.0
-  https://crates.io/crates/cc/1.13.0
+cc 1.12.0  |  MIT OR Apache-2.0
+  https://crates.io/crates/cc/1.12.0
   [a60eea817514] LICENSE-APACHE
   [378f5840b258] LICENSE-MIT
 
@@ -87,8 +87,8 @@ field-offset 0.3.6  |  MIT OR Apache-2.0
   [a6cba85bc92e] LICENSE-APACHE
   [9dd44491b4cf] LICENSE-MIT
 
-find-msvc-tools 0.1.17  |  MIT OR Apache-2.0
-  https://crates.io/crates/find-msvc-tools/0.1.17
+find-msvc-tools 0.1.16  |  MIT OR Apache-2.0
+  https://crates.io/crates/find-msvc-tools/0.1.16
   [a60eea817514] LICENSE-APACHE
   [378f5840b258] LICENSE-MIT
   [2575806bfd98] src/com.rs, line 1, src/setup_config.rs, line 1
@@ -257,8 +257,8 @@ log 0.4.35  |  MIT OR Apache-2.0
   [5d392ff1ac69] src/lib.rs, line 1
   [0372df70e565] src/macros.rs, line 1
 
-memchr 2.8.4  |  Unlicense OR MIT
-  https://crates.io/crates/memchr/2.8.4
+memchr 2.8.3  |  Unlicense OR MIT
+  https://crates.io/crates/memchr/2.8.3
   Authors (Cargo.toml): Andrew Gallant <jamslam@gmail.com>, bluss
   [01c266bced4a] COPYING
   [0f96a83840e1] LICENSE-MIT
@@ -384,8 +384,8 @@ serde_derive 1.0.229  |  MIT OR Apache-2.0
   [62c7a1e35f56] LICENSE-APACHE
   [23f18e03dc49] LICENSE-MIT
 
-serde_json 1.0.156  |  MIT OR Apache-2.0
-  https://crates.io/crates/serde_json/1.0.156
+serde_json 1.0.154  |  MIT OR Apache-2.0
+  https://crates.io/crates/serde_json/1.0.154
   [62c7a1e35f56] LICENSE-APACHE
   [23f18e03dc49] LICENSE-MIT
   [5822e59f8839] src/lexical/mod.rs, line 1

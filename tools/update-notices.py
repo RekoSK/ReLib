@@ -31,6 +31,16 @@ def collect_notices(package, output):
         if not path.is_file():
             continue
         relative = path.relative_to(root)
+        # ReLib commits its own generated LICENSES/Cargo.txt for its development lockfile.
+        # When an app depends on reko-lib via Git, exclude that inventory so app notices
+        # do not embed ReLib's separate dependency versions and nested notice IDs, while
+        # still keeping LICENSE, native library notices, and credit files in LICENSES/.
+        if (
+            package["name"] == "reko-lib"
+            and (package["source"] or "").startswith("git+")
+            and relative == Path("LICENSES/Cargo.txt")
+        ):
+            continue
         if NOTICE_FILE.match(path.name) or "licenses" in [p.lower() for p in relative.parts[:-1]]:
             entries[str(relative)] = path.read_text()
         elif path.suffix == ".xml" and package["name"].startswith("wayland-"):

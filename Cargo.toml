@@ -1,9 +1,9 @@
 [package]
 name = "reko-lib"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
-rust-version = "1.85"
-description = "ReLib — shared appearance, Wayland blur, motion, and D-Bus utilities for JAMeWi, JANODI, and ReCircles"
+rust-version = "1.88"
+description = "ReLib — shared appearance, Wayland blur, motion, progress indicator, and D-Bus utilities for JAMeWi, JANODI, ReIsland, and ReCircles"
 license = "MIT"
 
 [features]
