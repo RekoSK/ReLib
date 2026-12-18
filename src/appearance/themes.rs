@@ -1,6 +1,7 @@
 use super::config::{AccentColors, CapsuleColors, ColorsConfig, RingColors, TextColors};
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::LazyLock;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -22,9 +23,23 @@ impl Theme {
     }
 }
 
+static DEFAULT_THEME: LazyLock<Theme> =
+    LazyLock::new(|| Theme::builtin("default", "Amber (Default)", ColorsConfig::default()));
+
+static BUILTIN_THEMES: LazyLock<Vec<Theme>> = LazyLock::new(build_builtin_themes);
+
+/// Zero-allocation read-only slice of all built-in themes.
+pub fn builtin_themes_slice() -> &'static [Theme] {
+    &BUILTIN_THEMES
+}
+
 pub fn builtin_themes() -> Vec<Theme> {
+    BUILTIN_THEMES.clone()
+}
+
+fn build_builtin_themes() -> Vec<Theme> {
     vec![
-        Theme::builtin("default", "Amber (Default)", ColorsConfig::default()),
+        DEFAULT_THEME.clone(),
         Theme::builtin(
             "light_green",
             "Light Green",
@@ -257,24 +272,66 @@ pub fn builtin_themes() -> Vec<Theme> {
 }
 
 pub fn normalize_theme_key(input: &str) -> String {
-    input
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['-', ' '], "_")
+    let trimmed = input.trim();
+    let mut out = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        out.push(norm_theme_char(ch));
+    }
+    out
+}
+
+#[inline]
+fn norm_theme_char(ch: char) -> char {
+    match ch {
+        '-' | ' ' => '_',
+        _ => ch.to_ascii_lowercase(),
+    }
+}
+
+#[inline]
+pub(crate) fn eq_normalized_theme_key(a: &str, b: &str) -> bool {
+    a.trim()
+        .chars()
+        .map(norm_theme_char)
+        .eq(b.trim().chars().map(norm_theme_char))
+}
+
+/// Zero-allocation lookup of a built-in theme reference by ID, display name, or alias.
+pub fn find_builtin_ref(query: &str) -> Option<&'static Theme> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let alias = if eq_normalized_theme_key(trimmed, "amber")
+        || eq_normalized_theme_key(trimmed, "amber_(default)")
+        || eq_normalized_theme_key(trimmed, "amber_default")
+        || eq_normalized_theme_key(trimmed, "default_dark")
+    {
+        Some("default")
+    } else if eq_normalized_theme_key(trimmed, "midnight_blue") {
+        Some("midnight")
+    } else if eq_normalized_theme_key(trimmed, "rose_quartz") {
+        Some("rose")
+    } else if eq_normalized_theme_key(trimmed, "amethyst") {
+        Some("violet")
+    } else {
+        None
+    };
+    if alias == Some("default")
+        || eq_normalized_theme_key("default", trimmed)
+        || eq_normalized_theme_key("Amber (Default)", trimmed)
+    {
+        return Some(&DEFAULT_THEME);
+    }
+    BUILTIN_THEMES.iter().find(|t| {
+        alias.is_some_and(|a| t.id == a)
+            || eq_normalized_theme_key(&t.id, trimmed)
+            || eq_normalized_theme_key(&t.name, trimmed)
+    })
 }
 
 pub fn find_builtin(query: &str) -> Option<Theme> {
-    let key = normalize_theme_key(query);
-    let canonical = match key.as_str() {
-        "amber" | "amber_(default)" | "amber_default" | "default_dark" => "default",
-        "midnight_blue" => "midnight",
-        "rose_quartz" => "rose",
-        "amethyst" => "violet",
-        other => other,
-    };
-    builtin_themes()
-        .into_iter()
-        .find(|t| normalize_theme_key(&t.id) == canonical || normalize_theme_key(&t.name) == key)
+    find_builtin_ref(query).cloned()
 }
 
 pub fn validate_theme_id(id: &str) -> Result<(), String> {
@@ -622,6 +679,15 @@ mod tests {
         assert_eq!(find_builtin("Midnight Blue").unwrap().id, "midnight");
         assert_eq!(find_builtin("rose-quartz").unwrap().id, "rose");
         assert_eq!(find_builtin("amethyst").unwrap().id, "violet");
+
+        assert_eq!(builtin_themes_slice(), themes.as_slice());
+        assert_eq!(
+            find_builtin_ref("  AMETHYST ").map(|t| t.id.as_str()),
+            Some("violet")
+        );
+        assert!(find_builtin_ref("   ").is_none());
+        assert!(find_builtin_ref("nonexistent").is_none());
+        assert_eq!(normalize_theme_key("  Čučoriedka-Blue "), "Čučoriedka_blue");
     }
 
     #[test]

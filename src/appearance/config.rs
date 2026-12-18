@@ -392,7 +392,7 @@ pub struct RekoConfig {
 }
 
 /// Full ReCircles-compatible default `reko.json` written only when creating a
-/// brand-new config file so JAMeWi, JANODI, and ReCircles share an identical schema.
+/// brand-new config file so JAMeWi, JANODI, ReIsland, and ReCircles share an identical schema.
 #[derive(Serialize)]
 struct DefaultRekoFile {
     main_menu: Vec<DefaultMenuEntry>,
@@ -503,6 +503,49 @@ pub struct ConfigStore {
     dir: PathBuf,
 }
 
+fn colors_map_types_valid(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
+    if let Some(theme) = obj.get("theme")
+        && !theme.is_null()
+        && !theme.is_string()
+    {
+        return false;
+    }
+    let section_ok = |section: &str, keys: &[&str]| match obj.get(section) {
+        None => true,
+        Some(val) => val.as_object().is_some_and(|m| {
+            keys.iter()
+                .all(|k| m.get(*k).is_none_or(serde_json::Value::is_string))
+        }),
+    };
+    section_ok(
+        "ring",
+        &[
+            "top",
+            "mid",
+            "bottom",
+            "rim_top",
+            "rim_bottom",
+            "divider",
+            "shadow",
+        ],
+    ) && section_ok("capsule", &["top", "bottom", "border"])
+        && section_ok("text", &["primary", "capsule", "suggestion", "shadow"])
+        && section_ok(
+            "accents",
+            &[
+                "files",
+                "apps",
+                "windows",
+                "wifi",
+                "bluetooth",
+                "notifications",
+                "clipboard",
+                "custom",
+                "action",
+            ],
+        )
+}
+
 impl ConfigStore {
     /// Locate the shared `reko` configuration directory:
     /// `RECIRCLES_CONFIG_DIR` -> `$XDG_CONFIG_HOME/reko` -> `$HOME/.config/reko`.
@@ -548,15 +591,28 @@ impl ConfigStore {
     /// Resolve a named theme (from `colors.theme` or top-level `"theme"` in `raw_value`)
     /// and apply any partial color overrides from `raw_value["colors"]`.
     pub fn resolve_colors(&self, raw_value: &serde_json::Value, colors: &mut ColorsConfig) {
-        let has_colors_theme = raw_value
+        let top_theme = raw_value.get("theme").and_then(serde_json::Value::as_str);
+        let raw_colors = raw_value
             .get("colors")
-            .and_then(serde_json::Value::as_object)
+            .and_then(serde_json::Value::as_object);
+        self.resolve_colors_parts(top_theme, raw_colors, colors);
+    }
+
+    /// Resolve a named theme from `colors.theme` or `top_theme` and apply partial color
+    /// overrides from `raw_colors` without cloning a full `serde_json::Value` tree.
+    pub fn resolve_colors_parts(
+        &self,
+        top_theme: Option<&str>,
+        raw_colors: Option<&serde_json::Map<String, serde_json::Value>>,
+        colors: &mut ColorsConfig,
+    ) {
+        let has_colors_theme = raw_colors
             .and_then(|c| c.get("theme"))
             .and_then(serde_json::Value::as_str)
             .is_some_and(|s| !s.trim().is_empty());
 
         if !has_colors_theme {
-            if let Some(top_theme) = raw_value.get("theme").and_then(serde_json::Value::as_str) {
+            if let Some(top_theme) = top_theme {
                 if !top_theme.trim().is_empty() {
                     colors.theme = Some(top_theme.trim().to_owned());
                 }
@@ -570,10 +626,7 @@ impl ConfigStore {
             } else if let Some(theme) = self.find_theme(trimmed) {
                 let mut resolved = theme.colors;
                 resolved.theme = Some(theme.id);
-                if let Some(raw_colors) = raw_value
-                    .get("colors")
-                    .and_then(serde_json::Value::as_object)
-                {
+                if let Some(raw_colors) = raw_colors {
                     if !is_full_color_dump(raw_colors) {
                         resolved.overlay_partial_json(raw_colors);
                     }
@@ -586,6 +639,16 @@ impl ConfigStore {
     /// Load `reko.json`, creating a ReCircles-compatible default file when missing,
     /// and resolve both [`RekoConfig`] and its validated [`Palette`].
     pub fn load_config(&self) -> Result<(RekoConfig, Palette), String> {
+        #[derive(Deserialize)]
+        struct RekoConfigRaw {
+            #[serde(default)]
+            appearance: AppearanceConfig,
+            #[serde(default)]
+            theme: Option<serde_json::Value>,
+            #[serde(default)]
+            colors: Option<serde_json::Value>,
+        }
+
         let path = self.config_path();
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
@@ -601,16 +664,62 @@ impl ConfigStore {
             }
         };
 
-        let _ = fs::create_dir_all(self.themes_dir());
-
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let raw_value: serde_json::Value = serde_json::from_str(text)
+        let raw: RekoConfigRaw = serde_json::from_str(text)
             .map_err(|err| format!("Invalid config in {}: {err}", path.display()))?;
-        let mut config: RekoConfig = serde_json::from_value(raw_value.clone())
-            .map_err(|err| format!("Invalid config in {}: {err}", path.display()))?;
+        let top_theme = raw.theme.as_ref().and_then(serde_json::Value::as_str);
+        let raw_colors = raw.colors.as_ref().and_then(serde_json::Value::as_object);
+        let candidate_theme = raw_colors
+            .and_then(|c| c.get("theme"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| top_theme.map(str::trim).filter(|s| !s.is_empty()))
+            .or_else(|| raw.colors.is_none().then_some("default"));
 
-        self.resolve_colors(&raw_value, &mut config.colors);
+        if let Some(theme_name) = candidate_theme.filter(|s| !s.eq_ignore_ascii_case("custom")) {
+            let can_fast_override = match raw.colors.as_ref() {
+                None => true,
+                Some(_) => raw_colors.is_some_and(colors_map_types_valid),
+            };
+            if can_fast_override && let Some(theme) = self.find_theme(theme_name) {
+                let is_builtin_default = theme.builtin && theme.id == "default";
+                let mut resolved = theme.colors;
+                resolved.theme = Some(theme.id);
+                let overlaid = if let Some(map) = raw_colors
+                    && !is_full_color_dump(map)
+                {
+                    resolved.overlay_partial_json(map);
+                    true
+                } else {
+                    false
+                };
+                let palette = if is_builtin_default && !overlaid {
+                    Palette::default()
+                } else {
+                    resolved.to_palette()?
+                };
+                return Ok((
+                    RekoConfig {
+                        appearance: raw.appearance,
+                        colors: resolved,
+                    },
+                    palette,
+                ));
+            }
+        }
 
+        let mut colors = match raw.colors.as_ref() {
+            Some(colors_val) => ColorsConfig::deserialize(colors_val)
+                .map_err(|err| format!("Invalid config in {}: {err}", path.display()))?,
+            None => ColorsConfig::default(),
+        };
+        self.resolve_colors_parts(top_theme, raw_colors, &mut colors);
+
+        let config = RekoConfig {
+            appearance: raw.appearance,
+            colors,
+        };
         let palette = config.colors.to_palette()?;
         Ok((config, palette))
     }
@@ -622,18 +731,20 @@ impl ConfigStore {
         write_atomic(&self.dir, &self.config_path(), json.as_bytes())
     }
 
-    pub fn list_themes(&self) -> Vec<Theme> {
-        let mut list = themes::builtin_themes();
+    fn load_theme_file(&self, id: &str) -> Option<Theme> {
+        themes::validate_theme_id(id).ok()?;
+        let raw = fs::read_to_string(self.theme_path(id)).ok()?;
+        themes::parse_theme_json(id, &raw).ok()
+    }
+
+    fn list_local_themes(&self) -> Vec<Theme> {
         let Ok(entries) = fs::read_dir(self.themes_dir()) else {
-            return list;
+            return Vec::new();
         };
         let mut local: Vec<Theme> = Vec::new();
         for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            let file_name_os = entry.file_name();
+            let Some(file_name) = file_name_os.to_str() else {
                 continue;
             };
             if file_name.starts_with('.') {
@@ -645,60 +756,94 @@ impl ConfigStore {
             if themes::validate_theme_id(stem).is_err() {
                 continue;
             }
+            let path = entry.path();
+            let is_file = entry
+                .file_type()
+                .map_or_else(|_| path.is_file(), |ft| ft.is_file() || (ft.is_symlink() && path.is_file()));
+            if !is_file {
+                continue;
+            }
             let Ok(raw) = fs::read_to_string(&path) else {
                 continue;
             };
             if let Ok(theme) = themes::parse_theme_json(stem, &raw) {
-                if let Some(existing) = list
-                    .iter_mut()
-                    .find(|t| t.id.eq_ignore_ascii_case(&theme.id))
-                {
-                    *existing = theme;
-                } else {
-                    local.push(theme);
-                }
+                local.push(theme);
             }
         }
         local.sort_by(|a, b| {
             a.name
-                .to_ascii_lowercase()
-                .cmp(&b.name.to_ascii_lowercase())
+                .bytes()
+                .map(|b| b.to_ascii_lowercase())
+                .cmp(b.name.bytes().map(|b| b.to_ascii_lowercase()))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        list.extend(local);
+        local
+    }
+
+    pub fn list_themes(&self) -> Vec<Theme> {
+        let mut list = themes::builtin_themes();
+        let local_all = self.list_local_themes();
+        if local_all.is_empty() {
+            return list;
+        }
+        let mut extra: Vec<Theme> = Vec::new();
+        for theme in local_all {
+            if let Some(existing) = list
+                .iter_mut()
+                .find(|t| t.id.eq_ignore_ascii_case(&theme.id))
+            {
+                *existing = theme;
+            } else {
+                extra.push(theme);
+            }
+        }
+        list.extend(extra);
         list
     }
 
     pub fn find_theme(&self, query: &str) -> Option<Theme> {
-        let key = themes::normalize_theme_key(query);
+        let trimmed = query.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("custom") {
+            return None;
+        }
+        if let Some(found) = self.load_theme_file(trimmed) {
+            return Some(found);
+        }
+        let key = themes::normalize_theme_key(trimmed);
         if key.is_empty() || key == "custom" {
             return None;
         }
-        let all = self.list_themes();
-        if let Some(found) = all
+        if key != trimmed
+            && let Some(found) = self.load_theme_file(&key)
+        {
+            return Some(found);
+        }
+        if let Some(builtin) = themes::find_builtin_ref(trimmed) {
+            if builtin.id != trimmed
+                && builtin.id != key
+                && let Some(override_theme) = self.load_theme_file(&builtin.id)
+            {
+                return Some(override_theme);
+            }
+            return Some(builtin.clone());
+        }
+        let local = self.list_local_themes();
+        if let Some(found) = local
             .iter()
-            .find(|t| themes::normalize_theme_key(&t.id) == key)
+            .find(|t| themes::eq_normalized_theme_key(&t.id, trimmed))
         {
             return Some(found.clone());
         }
-        if let Some(found) = all
-            .iter()
-            .find(|t| themes::normalize_theme_key(&t.name) == key)
+        if let Some(found) = local
+            .into_iter()
+            .find(|t| themes::eq_normalized_theme_key(&t.name, trimmed))
         {
-            return Some(found.clone());
-        }
-        if let Some(builtin) = themes::find_builtin(query) {
-            // Respect a local override if one exists for the canonical built-in ID.
-            return all
-                .into_iter()
-                .find(|t| t.id == builtin.id)
-                .or(Some(builtin));
+            return Some(found);
         }
         None
     }
 
     pub fn active_theme(&self, colors: &ColorsConfig) -> Option<Theme> {
-        let all = self.list_themes();
         if let Some(name) = colors
             .theme
             .as_deref()
@@ -712,7 +857,10 @@ impl ConfigStore {
             }
         }
         if colors.theme.is_none() {
-            return all.into_iter().find(|t| colors.same_palette(&t.colors));
+            return self
+                .list_themes()
+                .into_iter()
+                .find(|t| colors.same_palette(&t.colors));
         }
         None
     }
@@ -798,6 +946,14 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         (dir.clone(), ConfigStore::from_dir(dir))
+    }
+
+    #[test]
+    fn default_palette_const_matches_default_config() {
+        assert_eq!(
+            Palette::default(),
+            ColorsConfig::default().to_palette().unwrap()
+        );
     }
 
     #[test]
@@ -922,6 +1078,62 @@ mod tests {
         let (mid_cfg, _) = store.load_config().unwrap();
         assert_eq!(mid_cfg.colors.theme.as_deref(), Some("midnight"));
         assert_eq!(store.active_theme(&mid_cfg.colors).unwrap().id, "midnight");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn load_config_skips_themes_dir_creation_when_config_exists() {
+        let (dir, store) = temp_store("no_mkdir");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            store.config_path(),
+            "\u{feff}{\"theme\":123,\"appearance\":{\"scale\":1.5},\"colors\":{\"theme\":\"forest\"}}",
+        )
+        .unwrap();
+        assert!(!store.themes_dir().exists());
+
+        let (cfg, _) = store.load_config().unwrap();
+        assert!(!store.themes_dir().exists());
+        assert_eq!(cfg.colors.theme.as_deref(), Some("forest"));
+        assert!((cfg.appearance.scale - 1.5).abs() < 1e-6);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn find_theme_supports_direct_lookup_builtin_override_and_display_name_fallback() {
+        let (dir, store) = temp_store("find_theme");
+        fs::create_dir_all(store.themes_dir()).unwrap();
+        fs::write(
+            store.themes_dir().join("default.json"),
+            r##"{"name":"Custom Default","ring":{"top":"#112233"}}"##,
+        )
+        .unwrap();
+        fs::write(
+            store.themes_dir().join("custom_05.json"),
+            r##"{"name":"Matcha Mint","ring":{"top":"#224433"}}"##,
+        )
+        .unwrap();
+
+        assert!(store.find_theme("").is_none());
+        assert!(store.find_theme("custom").is_none());
+        assert_eq!(store.find_theme("custom_05").unwrap().name, "Matcha Mint");
+        assert_eq!(store.find_theme("custom-05").unwrap().id, "custom_05");
+        assert_eq!(store.find_theme("Matcha Mint").unwrap().id, "custom_05");
+
+        // Built-in alias must respect local override default.json.
+        let over = store.find_theme("amber").unwrap();
+        assert_eq!(over.id, "default");
+        assert_eq!(over.colors.ring.top, "#112233");
+        assert!(!over.builtin);
+
+        // Built-in without local override resolves directly.
+        let mid = store.find_theme("Midnight Blue").unwrap();
+        assert_eq!(mid.id, "midnight");
+        assert!(mid.builtin);
+
+        assert!(store.find_theme("missing_theme").is_none());
 
         let _ = fs::remove_dir_all(dir);
     }

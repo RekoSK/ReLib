@@ -1,13 +1,13 @@
-//! D-Bus state exchange and shared placement calculation between JAMeWi (`dev.rekosk.Jamewi`)
-//! and JANODI (`dev.rekosk.Janodi`), so that when both islands show at once whichever appeared
-//! first shifts left side-by-side, and when JAMeWi is minimized to the top edge JANODI sits
-//! centered directly beneath it.
+//! D-Bus state exchange and shared placement calculation between JAMeWi (`dev.rekosk.Jamewi`),
+//! JANODI (`dev.rekosk.Janodi`), and ReIsland (`dev.rekosk.Reisland`), so that when multiple
+//! islands show at once they arrange side-by-side by arrival order without overlapping, and
+//! when a peer is minimized to the top edge active islands sit directly beneath it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::gio::{self, DBusConnection, SignalSubscriptionId};
-use gtk::glib::{self, Variant};
+use gtk::glib::Variant;
 use gtk::prelude::*;
 
 use crate::Error;
@@ -48,11 +48,18 @@ pub const JANODI_ENDPOINT: PeerEndpoint = PeerEndpoint {
     object_path: "/dev/rekosk/Janodi",
 };
 
+pub const REISLAND_ENDPOINT: PeerEndpoint = PeerEndpoint {
+    bus_name: "dev.rekosk.Reisland",
+    interface: "dev.rekosk.Reisland",
+    object_path: "/dev/rekosk/Reisland",
+};
+
 /// Which dynamic island app owns the current process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandRole {
     Jamewi,
     Janodi,
+    Reisland,
 }
 
 impl IslandRole {
@@ -60,6 +67,7 @@ impl IslandRole {
         match self {
             Self::Jamewi => JAMEWI_ENDPOINT,
             Self::Janodi => JANODI_ENDPOINT,
+            Self::Reisland => REISLAND_ENDPOINT,
         }
     }
 
@@ -67,14 +75,41 @@ impl IslandRole {
         match self {
             Self::Jamewi => JANODI_ENDPOINT,
             Self::Janodi => JAMEWI_ENDPOINT,
+            Self::Reisland => JAMEWI_ENDPOINT,
         }
     }
 
-    /// Deterministic tie-breaker when both islands report the exact same `shown_at_us`:
+    /// All peer island roles that can coexist with `self` on the top edge.
+    pub const fn peer_roles(self) -> [Self; 2] {
+        match self {
+            Self::Jamewi => [Self::Janodi, Self::Reisland],
+            Self::Janodi => [Self::Jamewi, Self::Reisland],
+            Self::Reisland => [Self::Jamewi, Self::Janodi],
+        }
+    }
+
+    /// Deterministic left-to-right tie-break rank when two islands share `shown_at_us`:
+    /// `ReIsland (0) < JAMeWi (1) < JANODI (2)`.
+    pub const fn tie_rank(self) -> u8 {
+        match self {
+            Self::Reisland => 0,
+            Self::Jamewi => 1,
+            Self::Janodi => 2,
+        }
+    }
+
+    /// Deterministic tie-breaker when two islands report the exact same `shown_at_us`:
     /// JAMeWi takes the left slot (`true`), JANODI takes the right slot (`false`).
     pub const fn tie_breaks_left(self) -> bool {
-        matches!(self, Self::Jamewi)
+        matches!(self, Self::Jamewi | Self::Reisland)
     }
+}
+
+/// A peer island's role paired with its latest advertised [`IslandSlotState`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeerSlot {
+    pub role: IslandRole,
+    pub state: IslandSlotState,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -297,6 +332,301 @@ pub fn compute_exit_circle_x_offset(
     )
 }
 
+/// Order active horizontal islands left-to-right.
+///
+/// - For even counts (or when `ReIsland` is absent), orders by `(shown_at_us, role.tie_rank())`.
+/// - For odd counts containing `ReIsland` (e.g. 3 islands: `ReIsland`, `JAMeWi`, `JANODI`),
+///   `ReIsland` is always placed at the center index `len / 2`. The remaining peers are placed
+///   so an already-visible peer keeps its side of `ReIsland` without crossing over when a 3rd
+///   island arrives.
+const PLACEHOLDER_SLOT: (IslandRole, IslandSlotState) =
+    (IslandRole::Reisland, IslandSlotState::HIDDEN);
+
+enum SlotBuf {
+    Inline {
+        data: [(IslandRole, IslandSlotState); 4],
+        len: usize,
+    },
+    Heap(Vec<(IslandRole, IslandSlotState)>),
+}
+
+impl SlotBuf {
+    #[inline]
+    fn new() -> Self {
+        Self::Inline {
+            data: [PLACEHOLDER_SLOT; 4],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, item: (IslandRole, IslandSlotState)) {
+        match self {
+            Self::Inline { data, len } if *len < 4 => {
+                data[*len] = item;
+                *len += 1;
+            }
+            Self::Inline { data, len } => {
+                let mut vec = Vec::with_capacity(8);
+                vec.extend_from_slice(&data[..*len]);
+                vec.push(item);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.push(item),
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, idx: usize) -> (IslandRole, IslandSlotState) {
+        match self {
+            Self::Inline { data, len } => {
+                let item = data[idx];
+                data.copy_within(idx + 1..*len, idx);
+                *len -= 1;
+                item
+            }
+            Self::Heap(vec) => vec.remove(idx),
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[(IslandRole, IslandSlotState)] {
+        match self {
+            Self::Inline { data, len } => &data[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [(IslandRole, IslandSlotState)] {
+        match self {
+            Self::Inline { data, len } => &mut data[..*len],
+            Self::Heap(vec) => vec.as_mut_slice(),
+        }
+    }
+}
+
+fn order_horizontal_islands(mut active: SlotBuf) -> (SlotBuf, Option<usize>) {
+    active
+        .as_mut_slice()
+        .sort_by_key(|(role, s)| (s.shown_at_us, role.tie_rank()));
+    let slice = active.as_slice();
+    if slice.len() % 2 == 1 {
+        if let Some(re_pos) = slice.iter().position(|(r, _)| *r == IslandRole::Reisland) {
+            let re = active.remove(re_pos);
+            let half = active.as_slice().len() / 2;
+            let mut left = SlotBuf::new();
+            let mut right = SlotBuf::new();
+            // Peers that appeared before ReIsland were already to its left; peers that appeared
+            // after ReIsland were already to its right. Fill their existing sides first so adding
+            // a 3rd island puts the newcomer on the open flank without crossing over ReIsland.
+            for &item in active.as_slice() {
+                let before_re = (item.1.shown_at_us, item.0.tie_rank())
+                    < (re.1.shown_at_us, re.0.tie_rank());
+                if before_re && left.as_slice().len() < half {
+                    left.push(item);
+                } else if !before_re && right.as_slice().len() < half {
+                    right.push(item);
+                } else if left.as_slice().len() < half {
+                    left.push(item);
+                } else {
+                    right.push(item);
+                }
+            }
+            let mut ordered = SlotBuf::new();
+            for &item in left.as_slice() {
+                ordered.push(item);
+            }
+            let center_idx = ordered.as_slice().len();
+            ordered.push(re);
+            for &item in right.as_slice() {
+                ordered.push(item);
+            }
+            return (ordered, Some(center_idx));
+        }
+    }
+    (active, None)
+}
+
+/// Compute horizontal center `x_offset` for `own_idx` within `ordered`.
+/// When `pinned_center_idx` is `Some(c)` (odd count with `ReIsland`), `ordered[c]` stays pinned
+/// at exact display center `x = 0.0` and neighbors flank it cleanly on left and right.
+fn slot_x_in_ordered(
+    ordered: &[(IslandRole, IslandSlotState)],
+    own_idx: usize,
+    pinned_center_idx: Option<usize>,
+    gap: f64,
+) -> f64 {
+    if let Some(center_idx) = pinned_center_idx {
+        let center_w = ordered[center_idx].1.target_width;
+        if own_idx == center_idx {
+            return 0.0;
+        } else if own_idx < center_idx {
+            let between_w: f64 = ordered[own_idx + 1..center_idx]
+                .iter()
+                .map(|(_, s)| s.target_width + gap)
+                .sum();
+            return -(center_w * 0.5 + gap + between_w + ordered[own_idx].1.target_width * 0.5);
+        } else {
+            let between_w: f64 = ordered[center_idx + 1..own_idx]
+                .iter()
+                .map(|(_, s)| s.target_width + gap)
+                .sum();
+            return center_w * 0.5 + gap + between_w + ordered[own_idx].1.target_width * 0.5;
+        }
+    }
+
+    let total_w: f64 = ordered.iter().map(|(_, s)| s.target_width).sum::<f64>()
+        + gap * ordered.len().saturating_sub(1) as f64;
+    let left_span: f64 = ordered[..own_idx]
+        .iter()
+        .map(|(_, s)| s.target_width + gap)
+        .sum();
+    -total_w * 0.5 + left_span + ordered[own_idx].1.target_width * 0.5
+}
+
+/// Compute target placement for an island when coordinating with zero, one, or multiple peers
+/// (`ReIsland`, `JAMeWi`, `JANODI`).
+///
+/// Active non-minimized islands share the primary horizontal row with `config.island_gap` between
+/// adjacent pills. When an odd number of islands is visible and `ReIsland` is among them,
+/// `ReIsland` stays centered at `x = 0.0` with the other islands flanking it. Any top-docked
+/// minimized peer pushes active islands down to `config.under_minimized_top`.
+pub fn compute_multi_placement(
+    own_role: IslandRole,
+    own: IslandSlotState,
+    peers: &[PeerSlot],
+    config: PlacementConfig,
+) -> SlotPlacement {
+    let own = own.sanitized();
+    let under_minimized_peer =
+        !own.is_docked_top() && peers.iter().any(|p| p.state.is_docked_top());
+    let top_y = if under_minimized_peer {
+        config.under_minimized_top
+    } else {
+        config.surface_top
+    };
+
+    if !own.occupies_horizontal_row() {
+        return SlotPlacement {
+            x_offset: 0.0,
+            spawn_x_offset: 0.0,
+            top_y,
+            side_by_side: false,
+            under_minimized_peer,
+        };
+    }
+
+    let mut active = SlotBuf::new();
+    for p in peers {
+        if p.role != own_role {
+            let s = p.state.sanitized();
+            if s.occupies_horizontal_row() {
+                active.push((p.role, s));
+            }
+        }
+    }
+
+    if active.as_slice().is_empty() {
+        return SlotPlacement {
+            x_offset: 0.0,
+            spawn_x_offset: 0.0,
+            top_y,
+            side_by_side: false,
+            under_minimized_peer,
+        };
+    }
+
+    let peers_total_w: f64 = active
+        .as_slice()
+        .iter()
+        .map(|(_, s)| s.target_width)
+        .sum::<f64>()
+        + config.island_gap * active.as_slice().len().saturating_sub(1) as f64;
+
+    active.push((own_role, own));
+    let (ordered, pinned_center_idx) = order_horizontal_islands(active);
+    let ordered_slice = ordered.as_slice();
+
+    let own_idx = ordered_slice
+        .iter()
+        .position(|(role, _)| *role == own_role)
+        .unwrap_or(0);
+    let raw_x = slot_x_in_ordered(ordered_slice, own_idx, pinned_center_idx, config.island_gap);
+    let limit = (config.max_half_span - own.target_width * 0.5).max(0.0);
+    let x_offset = raw_x.clamp(-limit, limit);
+
+    let spawn_limit = (config.max_half_span - config.circle_radius).max(0.0);
+    let raw_spawn = if own_idx == 0 {
+        -(peers_total_w * 0.5 + config.island_gap + config.circle_radius)
+    } else if own_idx + 1 == ordered_slice.len() {
+        peers_total_w * 0.5 + config.island_gap + config.circle_radius
+    } else {
+        raw_x
+    };
+    let spawn_x_offset = raw_spawn.clamp(-spawn_limit, spawn_limit);
+
+    SlotPlacement {
+        x_offset,
+        spawn_x_offset,
+        top_y,
+        side_by_side: true,
+        under_minimized_peer,
+    }
+}
+
+/// Compute the horizontal offset for an exiting island's circular icon (`CIRCLE_SIZE`)
+/// while one or more peers occupy the primary horizontal row.
+pub fn compute_multi_exit_circle_x_offset(
+    own_role: IslandRole,
+    shown_at_us: u64,
+    peers: &[PeerSlot],
+    config: PlacementConfig,
+) -> Option<f64> {
+    let mut active = SlotBuf::new();
+    for p in peers {
+        if p.role != own_role {
+            let s = p.state.sanitized();
+            if s.occupies_horizontal_row() {
+                active.push((p.role, s));
+            }
+        }
+    }
+    if active.as_slice().is_empty() {
+        return None;
+    }
+
+    let peers_total_w: f64 = active
+        .as_slice()
+        .iter()
+        .map(|(_, s)| s.target_width)
+        .sum::<f64>()
+        + config.island_gap * active.as_slice().len().saturating_sub(1) as f64;
+    let self_circle = IslandSlotState {
+        visible: true,
+        shown_at_us,
+        target_width: config.circle_radius * 2.0,
+        minimized: false,
+    };
+    active.push((own_role, self_circle));
+    let (ordered, pinned_center_idx) = order_horizontal_islands(active);
+    let ordered_slice = ordered.as_slice();
+
+    let own_idx = ordered_slice
+        .iter()
+        .position(|(role, _)| *role == own_role)
+        .unwrap_or(0);
+    let limit = (config.max_half_span - config.circle_radius).max(0.0);
+    let raw = if own_idx == 0 {
+        -(peers_total_w * 0.5 + config.island_gap + config.circle_radius)
+    } else if own_idx + 1 == ordered_slice.len() {
+        peers_total_w * 0.5 + config.island_gap + config.circle_radius
+    } else {
+        slot_x_in_ordered(ordered_slice, own_idx, pinned_center_idx, config.island_gap)
+    };
+    Some(raw.clamp(-limit, limit))
+}
+
 pub fn connect_session() -> Result<DBusConnection, Error> {
     gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
         .map_err(|err| Error::new(format!("Could not connect to the session D-Bus: {err}")))
@@ -440,6 +770,65 @@ impl Drop for PeerWatcher {
     }
 }
 
+type MultiPeerCallback = Rc<dyn Fn(&[PeerSlot])>;
+
+/// Watches all peer islands for a given [`IslandRole`] (`JAMeWi`, `JANODI`, `ReIsland`)
+/// and delivers the full [`PeerSlot`] slice whenever any peer's state changes.
+pub struct MultiPeerWatcher {
+    _watchers: Vec<PeerWatcher>,
+    slots: Rc<RefCell<([PeerSlot; 2], usize)>>,
+}
+
+impl MultiPeerWatcher {
+    pub fn connect_for_role(
+        conn: &DBusConnection,
+        role: IslandRole,
+        on_change: impl Fn(&[PeerSlot]) + 'static,
+    ) -> Self {
+        let peer_roles = role.peer_roles();
+        let len = peer_roles.len().min(2);
+        let init = [
+            PeerSlot {
+                role: peer_roles[0],
+                state: IslandSlotState::HIDDEN,
+            },
+            PeerSlot {
+                role: peer_roles.get(1).copied().unwrap_or(peer_roles[0]),
+                state: IslandSlotState::HIDDEN,
+            },
+        ];
+        let slots = Rc::new(RefCell::new((init, len)));
+        let on_change: MultiPeerCallback = Rc::new(on_change);
+        let mut watchers = Vec::with_capacity(peer_roles.len());
+
+        for (idx, peer_role) in peer_roles.into_iter().take(2).enumerate() {
+            let slots_cb = Rc::clone(&slots);
+            let notify = Rc::clone(&on_change);
+            let watcher = PeerWatcher::connect(conn, peer_role.own_endpoint(), move |next| {
+                let (snapshot, n) = {
+                    let mut list = slots_cb.borrow_mut();
+                    if idx < list.1 {
+                        list.0[idx].state = next;
+                    }
+                    *list
+                };
+                notify(&snapshot[..n]);
+            });
+            watchers.push(watcher);
+        }
+
+        Self {
+            _watchers: watchers,
+            slots,
+        }
+    }
+
+    pub fn states(&self) -> Vec<PeerSlot> {
+        let list = self.slots.borrow();
+        list.0[..list.1].to_vec()
+    }
+}
+
 fn query_peer_state(
     conn: &DBusConnection,
     peer: PeerEndpoint,
@@ -452,13 +841,13 @@ fn query_peer_state(
         METHOD_GET_ISLAND_STATE,
         None,
         None,
-        gio::DBusCallFlags::NONE,
+        gio::DBusCallFlags::NO_AUTO_START,
         1_500,
         gio::Cancellable::NONE,
         move |res| {
             if let Ok(reply) = res {
                 if let Some(parsed) = IslandSlotState::from_variant(&reply) {
-                    glib::idle_add_local_once(move || update(parsed));
+                    update(parsed);
                 }
             }
         },
@@ -572,5 +961,151 @@ mod tests {
         let exit_x = compute_exit_circle_x_offset(200, jamewi_expanded, janodi_cfg).unwrap();
         assert!((exit_x - -(340.0 * 0.5 + ISLAND_GAP + CIRCLE_RADIUS)).abs() < 1e-6);
         assert!(compute_exit_circle_x_offset(200, jamewi_min, janodi_cfg).is_none());
+    }
+
+    #[test]
+    fn computes_three_island_centered_placement_and_minimized_row() {
+        let re_cfg = PlacementConfig::for_role(IslandRole::Reisland, 600.0);
+        let jm_cfg = PlacementConfig::for_role(IslandRole::Jamewi, 600.0);
+        let jn_cfg = PlacementConfig::for_role(IslandRole::Janodi, 600.0);
+
+        let re = IslandSlotState {
+            visible: true,
+            shown_at_us: 100,
+            target_width: 180.0,
+            minimized: false,
+        };
+        let jm = IslandSlotState {
+            visible: true,
+            shown_at_us: 200,
+            target_width: 240.0,
+            minimized: false,
+        };
+        let jn = IslandSlotState {
+            visible: true,
+            shown_at_us: 300,
+            target_width: 260.0,
+            minimized: false,
+        };
+
+        let p_re = compute_multi_placement(
+            IslandRole::Reisland,
+            re,
+            &[
+                PeerSlot { role: IslandRole::Jamewi, state: jm },
+                PeerSlot { role: IslandRole::Janodi, state: jn },
+            ],
+            re_cfg,
+        );
+        let p_jm = compute_multi_placement(
+            IslandRole::Jamewi,
+            jm,
+            &[
+                PeerSlot { role: IslandRole::Reisland, state: re },
+                PeerSlot { role: IslandRole::Janodi, state: jn },
+            ],
+            jm_cfg,
+        );
+        let p_jn = compute_multi_placement(
+            IslandRole::Janodi,
+            jn,
+            &[
+                PeerSlot { role: IslandRole::Reisland, state: re },
+                PeerSlot { role: IslandRole::Jamewi, state: jm },
+            ],
+            jn_cfg,
+        );
+
+        assert!(p_re.side_by_side && p_jm.side_by_side && p_jn.side_by_side);
+        // Odd count (3 islands): ReIsland (clock) stays dead-center at x = 0.0,
+        // existing right-side peer JAMeWi stays on the right, newcomer JANODI takes the left flank.
+        assert_eq!(p_re.x_offset, 0.0);
+        let jn_right = p_jn.x_offset + jn.target_width * 0.5;
+        let re_left = p_re.x_offset - re.target_width * 0.5;
+        let re_right = p_re.x_offset + re.target_width * 0.5;
+        let jm_left = p_jm.x_offset - jm.target_width * 0.5;
+
+        assert!((re_left - jn_right - ISLAND_GAP).abs() < 1e-6);
+        assert!((jm_left - re_right - ISLAND_GAP).abs() < 1e-6);
+
+        // When JAMeWi arrived BEFORE ReIsland, JAMeWi stays on the left and JANODI takes the right,
+        // with ReIsland still pinned dead-center at x = 0.0.
+        let jm_early = IslandSlotState {
+            shown_at_us: 50,
+            ..jm
+        };
+        let p_re2 = compute_multi_placement(
+            IslandRole::Reisland,
+            re,
+            &[
+                PeerSlot { role: IslandRole::Jamewi, state: jm_early },
+                PeerSlot { role: IslandRole::Janodi, state: jn },
+            ],
+            re_cfg,
+        );
+        let p_jm2 = compute_multi_placement(
+            IslandRole::Jamewi,
+            jm_early,
+            &[
+                PeerSlot { role: IslandRole::Reisland, state: re },
+                PeerSlot { role: IslandRole::Janodi, state: jn },
+            ],
+            jm_cfg,
+        );
+        let p_jn2 = compute_multi_placement(
+            IslandRole::Janodi,
+            jn,
+            &[
+                PeerSlot { role: IslandRole::Reisland, state: re },
+                PeerSlot { role: IslandRole::Jamewi, state: jm_early },
+            ],
+            jn_cfg,
+        );
+        assert_eq!(p_re2.x_offset, 0.0);
+        assert!(p_jm2.x_offset < 0.0);
+        assert!(p_jn2.x_offset > 0.0);
+        assert!(
+            ((p_re2.x_offset - re.target_width * 0.5) - (p_jm2.x_offset + jm_early.target_width * 0.5) - ISLAND_GAP).abs() < 1e-6
+        );
+        assert!(
+            ((p_jn2.x_offset - jn.target_width * 0.5) - (p_re2.x_offset + re.target_width * 0.5) - ISLAND_GAP).abs() < 1e-6
+        );
+
+        // Minimized JAMeWi pushes both active ReIsland and JANODI beneath it while staying side-by-side.
+        let jm_min = IslandSlotState {
+            visible: true,
+            shown_at_us: 200,
+            target_width: MINIMIZED_WIDTH,
+            minimized: true,
+        };
+        let p_re_under = compute_multi_placement(
+            IslandRole::Reisland,
+            re,
+            &[
+                PeerSlot { role: IslandRole::Jamewi, state: jm_min },
+                PeerSlot { role: IslandRole::Janodi, state: jn },
+            ],
+            re_cfg,
+        );
+        assert!(p_re_under.side_by_side);
+        assert!(p_re_under.under_minimized_peer);
+        assert_eq!(p_re_under.top_y, UNDER_MINIMIZED_TOP);
+        assert!((p_re_under.x_offset - -(jn.target_width + ISLAND_GAP) * 0.5).abs() < 1e-6);
+
+        // Exit circle for JANODI (which sat on the left flank in case 1) clears both remaining peers on the left.
+        let exit_jn = compute_multi_exit_circle_x_offset(
+            IslandRole::Janodi,
+            300,
+            &[
+                PeerSlot { role: IslandRole::Reisland, state: re },
+                PeerSlot { role: IslandRole::Jamewi, state: jm },
+            ],
+            jn_cfg,
+        )
+        .unwrap();
+        let expected_left = -((re.target_width + jm.target_width + ISLAND_GAP) * 0.5
+            + ISLAND_GAP
+            + CIRCLE_RADIUS);
+        assert!((exit_jn - expected_left).abs() < 1e-6);
     }
 }

@@ -1,10 +1,12 @@
 //! Closed-form analytical spring physics and refresh-rate-independent interpolation
-//! shared across JAMeWi, JANODI, and ReCircles.
+//! shared across JAMeWi, JANODI, ReIsland, and ReCircles.
 
+#[inline]
 pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+#[inline]
 pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     if (edge1 - edge0).abs() <= f64::EPSILON {
         return if x < edge0 { 0.0 } else { 1.0 };
@@ -14,6 +16,7 @@ pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 }
 
 /// Refresh-rate-independent exponential smoothing blend factor (`1 - e^(-rate * dt)`).
+#[inline]
 pub fn exp_blend(rate: f64, dt: f64) -> f64 {
     if dt <= 0.0 || rate <= 0.0 {
         return 0.0;
@@ -23,6 +26,7 @@ pub fn exp_blend(rate: f64, dt: f64) -> f64 {
 
 /// Move `value` toward `goal` by `blend`, snapping when within `0.002`.
 /// Returns `true` while still moving.
+#[inline]
 pub fn ease(value: &mut f64, goal: f64, blend: f64) -> bool {
     *value += (goal - *value) * blend;
     if (*value - goal).abs() < 0.002 {
@@ -34,7 +38,11 @@ pub fn ease(value: &mut f64, goal: f64, blend: f64) -> bool {
 
 /// Move `value` toward `goal` with exponential decay rate `rate` over timestep `dt` (seconds).
 /// Returns `true` while still moving.
+#[inline]
 pub fn ease_dt(value: &mut f64, goal: f64, rate: f64, dt: f64) -> bool {
+    if *value == goal {
+        return false;
+    }
     ease(value, goal, exp_blend(rate, dt))
 }
 
@@ -52,6 +60,7 @@ impl Default for Spring {
 }
 
 impl Spring {
+    #[inline]
     pub const fn at(value: f64) -> Self {
         Self {
             value,
@@ -60,12 +69,14 @@ impl Spring {
         }
     }
 
+    #[inline]
     pub fn is_settled(&self) -> bool {
         (self.value - self.goal).abs() < 0.0005 && self.velocity.abs() < 0.01
     }
 
     /// Update `goal`, or snap immediately when `animate` is `false`.
     /// Returns `true` if the spring still needs ticks to settle.
+    #[inline]
     pub fn retarget(&mut self, goal: f64, animate: bool) -> bool {
         if !animate {
             self.snap(goal);
@@ -77,17 +88,22 @@ impl Spring {
 
     /// Advance a critically damped (`zeta = 1.0`) spring over `dt` seconds.
     /// Zero overshoot, velocity-preserving on mid-flight interruptions, refresh-rate independent.
+    #[inline]
     pub fn advance_critical(&mut self, dt: f64, omega: f64) -> bool {
         self.advance_damped(dt, omega, 1.0)
     }
 
     /// Closed-form analytical spring step (`zeta = 1.0` critically damped, `0.0 < zeta < 1.0`
     /// underdamped), velocity-preserving across mid-flight interruptions and refresh-rate independent.
+    #[inline]
     pub fn advance_damped(&mut self, dt: f64, omega: f64, zeta: f64) -> bool {
+        let offset = self.value - self.goal;
+        if offset == 0.0 && self.velocity == 0.0 {
+            return false;
+        }
         if dt <= 0.0 {
             return !self.is_settled();
         }
-        let offset = self.value - self.goal;
         let z = zeta.clamp(0.2, 1.0);
         if z >= 0.999 {
             let slope = self.velocity + omega * offset;

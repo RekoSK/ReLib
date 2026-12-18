@@ -118,6 +118,7 @@ impl Material {
 
     /// Interpolated glass opacity for panels morphing from ring (`morph_t = 0.0`)
     /// to box (`morph_t = 1.0`).
+    #[inline]
     pub fn morphed_panel_opacity(self, morph_t: f64, ring_weight: f64, panel_weight: f64) -> f64 {
         let t = morph_t.clamp(0.0, 1.0);
         let ring_f = (0.595 * ring_weight).clamp(0.0, 1.0);
@@ -130,6 +131,7 @@ impl Material {
     }
 
     /// Recessed interactive controls keep a soft glass floor even at `100%` translucency.
+    #[inline]
     pub fn control_opacity(self, floor: f64, ceiling: f64) -> f64 {
         if self.is_solid() {
             return ceiling;
@@ -139,12 +141,14 @@ impl Material {
     }
 
     /// Heavier material opacity for 3D side walls and help overlays.
+    #[inline]
     pub fn heavy_opacity(self, floor: f64) -> f64 {
         if self.is_solid() {
             return 1.0;
         }
         let base = (1.0 - self.translucency_f()).clamp(0.0, 1.0);
-        floor + (1.0 - floor) * base.powf(0.75)
+        let s = base.sqrt();
+        floor + (1.0 - floor) * (s * s.sqrt())
     }
 }
 

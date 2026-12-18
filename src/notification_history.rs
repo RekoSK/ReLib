@@ -1,5 +1,5 @@
 //! Shared notification-history data format and `dev.rekosk.Janodi` session D-Bus client
-//! and live watcher for JANODI and ReCircles.
+//! and live watcher for JANODI, ReIsland, and ReCircles.
 
 use std::rc::Rc;
 
@@ -37,7 +37,7 @@ pub enum NotificationUrgency {
     Critical,
 }
 
-/// Serializable notification snapshot exchanged between `janodi` and `recircles`
+/// Serializable notification snapshot exchanged between `janodi`, `reisland`, and `recircles`
 /// over `dev.rekosk.Janodi.GetHistoryJson` and `janodi history --json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntry {
@@ -79,62 +79,94 @@ impl HistoryEntry {
     }
 
     pub fn display_label(&self) -> String {
-        let primary = collapse_whitespace(&self.summary);
-        let source = if !primary.is_empty() {
-            primary
-        } else {
-            let body = collapse_whitespace(&self.body);
-            if !body.is_empty() {
-                body
-            } else {
-                self.display_app().to_owned()
-            }
-        };
-        truncate_chars(&source, 54)
+        let primary = collapse_and_truncate(&self.summary, 54);
+        if !primary.is_empty() {
+            return primary;
+        }
+        let body = collapse_and_truncate(&self.body, 54);
+        if !body.is_empty() {
+            return body;
+        }
+        collapse_and_truncate(self.display_app(), 54)
     }
 
     pub fn detail(&self) -> String {
         let age = format_relative_age(self.age_secs);
         let prefix = if self.critical { "Critical · " } else { "" };
-        let body = collapse_whitespace(&self.body);
-        if body.is_empty() {
+        let snippet = collapse_and_truncate(&self.body, 72);
+        if snippet.is_empty() {
             format!("{prefix}{} · {age}", self.display_app())
         } else {
-            let snippet = truncate_chars(&body, 72);
             format!("{prefix}{} · {age} · {snippet}", self.display_app())
         }
     }
 
     pub fn matches_query(&self, query: &str) -> bool {
-        let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
             return true;
         }
-        let terms: Vec<&str> = q.split_whitespace().collect();
-        let hay_app = self.app.to_ascii_lowercase();
-        let hay_summary = self.summary.to_ascii_lowercase();
-        let hay_body = self.body.to_ascii_lowercase();
         let urgency_tag = if self.critical { "critical urgent" } else { "" };
-        terms.iter().all(|t| {
-            hay_app.contains(t)
-                || hay_summary.contains(t)
-                || hay_body.contains(t)
-                || urgency_tag.contains(t)
+        trimmed.split_whitespace().all(|term| {
+            contains_ascii_ignore_case(&self.app, term)
+                || contains_ascii_ignore_case(&self.summary, term)
+                || contains_ascii_ignore_case(&self.body, term)
+                || contains_ascii_ignore_case(urgency_tag, term)
         })
     }
 }
 
-fn collapse_whitespace(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+#[inline]
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    let first = n[0].to_ascii_lowercase();
+    let limit = h.len() - n.len();
+    let tail = &n[1..];
+    for i in 0..=limit {
+        if h[i].to_ascii_lowercase() == first && h[i + 1..i + n.len()].eq_ignore_ascii_case(tail) {
+            return true;
+        }
+    }
+    false
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_owned();
+fn collapse_and_truncate(text: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(text.len().min(max_chars.saturating_mul(4)));
+    let mut char_count = 0usize;
+    let mut truncated = false;
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            if char_count < max_chars {
+                out.push(' ');
+                char_count += 1;
+            } else {
+                truncated = true;
+                break;
+            }
+        }
+        for ch in word.chars() {
+            if char_count < max_chars {
+                out.push(ch);
+                char_count += 1;
+            } else {
+                truncated = true;
+                break;
+            }
+        }
+        if truncated {
+            break;
+        }
     }
-    let mut out: String = text.chars().take(max_chars).collect();
-    out.push('…');
+    if truncated {
+        out.push('…');
+    }
     out
 }
 
@@ -219,6 +251,44 @@ pub fn is_running() -> bool {
     reply.get::<(bool,)>().is_some_and(|(owned,)| owned)
 }
 
+/// Non-blocking check for whether `dev.rekosk.Janodi` currently owns its session D-Bus name.
+///
+/// Must be called on a thread with an active `glib::MainContext` (such as the GTK main thread);
+/// `on_result` runs on that main context when the reply arrives.
+pub fn is_running_async(on_result: impl FnOnce(bool) + 'static) {
+    gio::bus_get(gio::BusType::Session, gio::Cancellable::NONE, move |res| {
+        let Ok(conn) = res else {
+            on_result(false);
+            return;
+        };
+        is_running_on_async(&conn, on_result);
+    });
+}
+
+/// Non-blocking `NameHasOwner` check on an existing session [`DBusConnection`].
+///
+/// Must be called on a thread with an active `glib::MainContext`.
+pub fn is_running_on_async(conn: &DBusConnection, on_result: impl FnOnce(bool) + 'static) {
+    conn.call(
+        Some(DBUS_NAME),
+        DBUS_PATH,
+        DBUS_INTERFACE,
+        "NameHasOwner",
+        Some(&(BUS_NAME,).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        300,
+        gio::Cancellable::NONE,
+        move |res| {
+            let running = res
+                .ok()
+                .and_then(|reply| reply.get::<(bool,)>())
+                .is_some_and(|(owned,)| owned);
+            on_result(running);
+        },
+    );
+}
+
 /// Fetch raw JSON from `dev.rekosk.Janodi.GetHistoryJson(older_only)`.
 pub fn get_history_json(older_only: bool) -> Result<String, Error> {
     let reply = call_control(METHOD_GET_HISTORY_JSON, Some(&(older_only,).to_variant()))?;
@@ -232,6 +302,59 @@ pub fn get_history_json(older_only: bool) -> Result<String, Error> {
 pub fn list(older_only: bool) -> Result<Vec<HistoryEntry>, Error> {
     let json = get_history_json(older_only)?;
     parse_history_json(&json)
+}
+
+/// Non-blocking fetch and deserialization of stored notifications from `dev.rekosk.Janodi` on an existing [`DBusConnection`].
+///
+/// Must be called on a thread with an active `glib::MainContext`.
+pub fn list_on_async(
+    conn: &DBusConnection,
+    older_only: bool,
+    on_result: impl FnOnce(Result<Vec<HistoryEntry>, Error>) + 'static,
+) {
+    conn.call(
+        Some(BUS_NAME),
+        OBJECT_PATH,
+        INTERFACE,
+        METHOD_GET_HISTORY_JSON,
+        Some(&(older_only,).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        3_000,
+        gio::Cancellable::NONE,
+        move |reply| {
+            let out = reply
+                .map_err(|err| map_dbus_error(METHOD_GET_HISTORY_JSON, err))
+                .and_then(|v| {
+                    v.get::<(String,)>()
+                        .map(|(json,)| json)
+                        .ok_or_else(|| Error::new("Unexpected reply from JANODI GetHistoryJson"))
+                })
+                .and_then(|json| parse_history_json(&json));
+            on_result(out);
+        },
+    );
+}
+
+/// Non-blocking fetch and deserialization of stored notifications from `dev.rekosk.Janodi`.
+///
+/// Must be called on a thread with an active `glib::MainContext`.
+pub fn list_async(
+    older_only: bool,
+    on_result: impl FnOnce(Result<Vec<HistoryEntry>, Error>) + 'static,
+) {
+    gio::bus_get(gio::BusType::Session, gio::Cancellable::NONE, move |res| {
+        let conn = match res {
+            Ok(conn) => conn,
+            Err(err) => {
+                on_result(Err(Error::new(format!(
+                    "Could not connect to session D-Bus: {err}"
+                ))));
+                return;
+            }
+        };
+        list_on_async(&conn, older_only, on_result);
+    });
 }
 
 /// Query the number of stored notifications (`older_only = true` excludes an active alert).
@@ -339,6 +462,23 @@ impl HistoryWatcher {
         Some(Self::connect_on(&conn, on_history_changed, on_running_changed))
     }
 
+    /// Non-blocking connect to the session bus and subscribe to `HistoryChanged` and
+    /// `NameOwnerChanged`.
+    ///
+    /// Must be called on a thread with an active `glib::MainContext`.
+    pub fn connect_async(
+        on_history_changed: impl Fn(u32) + 'static,
+        on_running_changed: impl Fn(bool) + 'static,
+        on_ready: impl FnOnce(Option<Self>) + 'static,
+    ) {
+        gio::bus_get(gio::BusType::Session, gio::Cancellable::NONE, move |res| {
+            let watcher = res
+                .ok()
+                .map(|conn| Self::connect_on(&conn, on_history_changed, on_running_changed));
+            on_ready(watcher);
+        });
+    }
+
     /// Subscribe on an existing session [`DBusConnection`].
     pub fn connect_on(
         conn: &DBusConnection,
@@ -396,6 +536,23 @@ impl Drop for HistoryWatcher {
 
 /// Load a cached notification icon image from disk, scaling down to `max_px` while preserving aspect ratio.
 pub fn load_icon_from_path(path: &str, max_px: i32) -> Option<Pixbuf> {
+    if max_px <= 0 {
+        let pb = Pixbuf::from_file(path).ok()?;
+        return (pb.width() > 0 && pb.height() > 0).then_some(pb);
+    }
+    if let Some((_fmt, w, h)) = Pixbuf::file_info(path) {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let max_dim = w.max(h);
+        if max_dim <= max_px {
+            return Pixbuf::from_file(path).ok();
+        }
+        let scale = f64::from(max_px) / f64::from(max_dim);
+        let nw = ((f64::from(w) * scale).round() as i32).max(1);
+        let nh = ((f64::from(h) * scale).round() as i32).max(1);
+        return Pixbuf::from_file_at_scale(path, nw, nh, false).ok();
+    }
     let pb = Pixbuf::from_file(path).ok()?;
     let w = pb.width();
     let h = pb.height();
@@ -403,7 +560,7 @@ pub fn load_icon_from_path(path: &str, max_px: i32) -> Option<Pixbuf> {
         return None;
     }
     let max_dim = w.max(h);
-    if max_px <= 0 || max_dim <= max_px {
+    if max_dim <= max_px {
         return Some(pb);
     }
     let scale = f64::from(max_px) / f64::from(max_dim);
@@ -534,6 +691,15 @@ mod tests {
         assert!(crit.detail().starts_with("Critical · "));
         assert!(crit.matches_query("critical"));
         assert!(crit.matches_query("urgent discord"));
+        assert!(crit.matches_query("   \t\n "));
+        assert!(crit.matches_query("DISCORD   aLeX   ToNiGhT"));
+        assert!(crit.matches_query("CRITICAL URGENT"));
+        assert!(!crit.matches_query("discord nonexistent_super_long_token"));
+
+        let mut utf8_entry = sample_entry(3, false);
+        utf8_entry.summary = "Café žltá čučoriedka".into();
+        assert!(utf8_entry.matches_query("CAFé žltá"));
+        assert!(!utf8_entry.matches_query("žltá missing"));
     }
 
     #[test]

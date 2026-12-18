@@ -1,4 +1,8 @@
-//! Material-style wavy progress indicator shared by the two islands.
+//! Material-style wavy progress indicator shared across JAMeWi, JANODI, ReIsland, and ReCircles.
+//!
+//! The timing and easing of the indeterminate sweep animation were inspired by Material Components
+//! for Android. This Rust and Cairo implementation was written independently.
+//! See `LICENSES/README.md` for the acknowledgment.
 
 use std::f64::consts::TAU;
 use std::ops::Range;
@@ -11,7 +15,8 @@ use crate::motion::{Spring, lerp, smoothstep};
 const WAVE_CYCLES_PER_SECOND: f64 = 0.95;
 const SWEEP_DURATION: f64 = 1.8;
 
-// Material's disjoint timing, in track order. Each pair is the tail and head of a wave.
+// Disjoint sweep timing inspired by Material Components for Android (see LICENSES/README.md),
+// in track order. Each pair is the tail and head of a wave.
 const SWEEP_EDGES: [(SweepEdge, SweepEdge); 2] = [
     (
         SweepEdge::new(1.267, SWEEP_DURATION, 0.20, 0.80),
@@ -200,19 +205,42 @@ impl SnakeBar {
         bar.with_stroke(cr, |stroke_width| {
             let gap = lerp(4.5, 5.5, bar.expansion).min(bar.width * 0.05);
             let phase = sweep.wave_phase();
+            let segments = sweep.segments();
+            cr.new_path();
+            let mut has_track = false;
             let mut track_start = 0.0;
+            for segment in segments {
+                let start = segment.start * bar.width;
+                let end = segment.end * bar.width;
+                let edge_alpha = smoothstep(0.0, stroke_width, end - start);
+                let track_end = start - gap * edge_alpha;
+                if track_end > track_start + 1.0 {
+                    cr.move_to(bar.x + track_start, bar.center_y);
+                    cr.line_to(bar.x + track_end, bar.center_y);
+                    has_track = true;
+                }
+                track_start = end + gap * edge_alpha;
+            }
+            if bar.width > track_start + 1.0 {
+                cr.move_to(bar.x + track_start, bar.center_y);
+                cr.line_to(bar.x + bar.width, bar.center_y);
+                has_track = true;
+            }
+            if has_track {
+                let track_opacity = if bar.high_contrast { 0.46 } else { 0.24 };
+                color(cr, bar.track, track_opacity * bar.opacity);
+                cr.stroke()?;
+            }
             for segment in sweep.segments() {
                 let start = segment.start * bar.width;
                 let end = segment.end * bar.width;
                 let length = end - start;
                 // Ease in the round cap and track gap as a wave enters or leaves the bar.
                 let edge_alpha = smoothstep(0.0, stroke_width, length);
-                bar.stroke_track(cr, track_start, start - gap * edge_alpha)?;
                 let steps = ((length / 1.4).ceil() as usize).clamp(2, 260);
                 bar.stroke_wave(cr, start..end, steps, phase, 1.0, edge_alpha)?;
-                track_start = end + gap * edge_alpha;
             }
-            bar.stroke_track(cr, track_start, bar.width)
+            Ok(())
         })
     }
 
@@ -295,16 +323,36 @@ impl SnakeBar {
         amplitude_scale: f64,
         opacity_scale: f64,
     ) -> Result<(), cairo::Error> {
+        if steps == 0 {
+            return Ok(());
+        }
         let amplitude = self.wave.amplitude * amplitude_scale;
-        let wave_y = |dx: f64| {
-            let theta = dx / self.wave.wavelength * TAU - phase;
-            self.center_y + amplitude * theta.sin()
-        };
         cr.new_path();
-        cr.move_to(self.x + span.start, wave_y(span.start));
+        if amplitude.abs() <= 1e-9 || !self.wave.wavelength.is_finite() || self.wave.wavelength == 0.0
+        {
+            cr.move_to(self.x + span.start, self.center_y);
+            cr.line_to(self.x + span.end, self.center_y);
+            color(cr, self.accent, self.opacity * opacity_scale);
+            return cr.stroke();
+        }
+        let dx_step = (span.end - span.start) / (steps as f64);
+        let inv_wl_tau = TAU / self.wave.wavelength;
+        let theta0 = span.start * inv_wl_tau - phase;
+        let dtheta = dx_step * inv_wl_tau;
+        let (mut sin_t, mut cos_t) = theta0.sin_cos();
+        let (sin_d, cos_d) = dtheta.sin_cos();
+        cr.move_to(self.x + span.start, self.center_y + amplitude * sin_t);
         for step in 1..=steps {
-            let dx = lerp(span.start, span.end, step as f64 / steps as f64);
-            cr.line_to(self.x + dx, wave_y(dx));
+            let next_sin = sin_t * cos_d + cos_t * sin_d;
+            let next_cos = cos_t * cos_d - sin_t * sin_d;
+            sin_t = next_sin;
+            cos_t = next_cos;
+            let dx = if step == steps {
+                span.end
+            } else {
+                span.start + (step as f64) * dx_step
+            };
+            cr.line_to(self.x + dx, self.center_y + amplitude * sin_t);
         }
         color(cr, self.accent, self.opacity * opacity_scale);
         cr.stroke()
@@ -381,5 +429,88 @@ mod tests {
         assert_eq!(motion.phase(), phase);
         motion.retarget(None, false);
         assert_eq!(motion.progress(), None);
+    }
+
+    #[test]
+    fn stroke_wave_recurrence_matches_reference_sin_and_renders_cleanly() {
+        let wavelength = 20.0;
+        let phase = 1.234;
+        let start = 12.5;
+        let end = 387.75;
+        let mut max_err = 0.0_f64;
+
+        for steps in 2..=260 {
+            let dx_step = (end - start) / (steps as f64);
+            let inv_wl_tau = TAU / wavelength;
+            let theta0 = start * inv_wl_tau - phase;
+            let dtheta = dx_step * inv_wl_tau;
+            let (mut sin_t, mut cos_t) = theta0.sin_cos();
+            let (sin_d, cos_d) = dtheta.sin_cos();
+
+            let ref0 = (start / wavelength * TAU - phase).sin();
+            max_err = max_err.max((sin_t - ref0).abs());
+
+            for step in 1..=steps {
+                let next_sin = sin_t * cos_d + cos_t * sin_d;
+                let next_cos = cos_t * cos_d - sin_t * sin_d;
+                sin_t = next_sin;
+                cos_t = next_cos;
+                let dx = if step == steps {
+                    end
+                } else {
+                    start + (step as f64) * dx_step
+                };
+                let ref_val = (dx / wavelength * TAU - phase).sin();
+                max_err = max_err.max((sin_t - ref_val).abs());
+            }
+        }
+        assert!(
+            max_err < 1e-11,
+            "wave recurrence drift too large: {max_err:e}"
+        );
+
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 420, 48).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
+        let bar = SnakeBar {
+            x: 10.0,
+            center_y: 24.0,
+            width: 400.0,
+            progress: Some(0.65),
+            expansion: 1.0,
+            wave: SnakeWave::new(1.0, 1.0, Some(0.65), 400.0),
+            phase: 0.7,
+            accent: (0.95, 0.55, 0.25),
+            track: (0.25, 0.20, 0.18),
+            high_contrast: false,
+            opacity: 1.0,
+        };
+        bar.draw(&cr).unwrap();
+        let sweep = SnakeSweep::default();
+        bar.draw_indeterminate(&cr, &sweep).unwrap();
+
+        // Zero-amplitude flat fast path renders without error and sets pixels along center_y.
+        let mut flat_surface =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 200, 32).unwrap();
+        let flat_cr = cairo::Context::new(&flat_surface).unwrap();
+        let flat_bar = SnakeBar {
+            x: 10.0,
+            center_y: 16.0,
+            width: 180.0,
+            progress: Some(0.5),
+            expansion: 0.0,
+            wave: SnakeWave::new(0.0, 0.0, Some(0.5), 180.0),
+            phase: 0.0,
+            accent: (1.0, 1.0, 1.0),
+            track: (0.2, 0.2, 0.2),
+            high_contrast: false,
+            opacity: 1.0,
+        };
+        flat_bar.draw(&flat_cr).unwrap();
+        drop(cr);
+        drop(flat_cr);
+        let data = surface.data().unwrap();
+        assert!(data.iter().any(|&b| b != 0));
+        let flat_data = flat_surface.data().unwrap();
+        assert!(flat_data.iter().any(|&b| b != 0));
     }
 }

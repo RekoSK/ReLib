@@ -19,8 +19,8 @@ pub use palette::{
     format_hex_rgb, lerp_rgb, parse_hex_color, parse_hex_rgb_u8, Palette, Rgb,
 };
 pub use themes::{
-    builtin_themes, display_name_from_id, find_builtin, normalize_theme_key, parse_theme_json,
-    sanitize_theme_id, validate_theme_id, Theme,
+    builtin_themes, builtin_themes_slice, display_name_from_id, find_builtin, find_builtin_ref,
+    normalize_theme_key, parse_theme_json, sanitize_theme_id, validate_theme_id, Theme,
 };
 
 #[cfg(feature = "config-watch")]
