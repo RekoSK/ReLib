@@ -1,6 +1,6 @@
 [package]
 name = "reko-lib"
-version = "1.1.0"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.88"
 description = "ReLib — shared appearance, Wayland blur, motion, progress indicator, and D-Bus utilities for JAMeWi, JANODI, ReIsland, and ReCircles"
@@ -11,8 +11,10 @@ default = ["wayland-blur", "config-watch"]
 wayland-blur = ["dep:gtk", "dep:wayland-client", "dep:wayland-protocols"]
 config-watch = ["dep:gtk"]
 island-peer = ["dep:gtk"]
+lens = ["dep:gtk"]
 notification-history = ["dep:gtk"]
 snake-progress = ["dep:gtk"]
+silk-progress = ["dep:gtk"]
 
 [dependencies]
 gtk = { version = "0.18", optional = true }

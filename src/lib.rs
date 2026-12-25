@@ -12,10 +12,14 @@
 //!   Cairo region builders.
 //! - `island_peer` (`island-peer` feature): D-Bus state exchange and shared multi-island
 //!   placement math between JAMeWi, JANODI, and ReIsland.
+//! - `lens` (`lens` feature): glass panes that stretch while they move, with their springs,
+//!   edge light and blur region, for JAMeWi, JANODI, ReIsland and ReCircles.
 //! - `notification_history` (`notification-history` feature): shared notification-history data
 //!   format and `dev.rekosk.Janodi` D-Bus client/watcher for JANODI, ReIsland, and ReCircles.
 //! - `snake_progress` (`snake-progress` feature): determinate and indeterminate wavy progress
 //!   rendering and animation for JAMeWi, JANODI, ReIsland, and ReCircles.
+//! - `silk_progress` (`silk-progress` feature): flat progress bar that opens into flowing ribbons
+//!   while active, for ReIsland's battery meter on the charger.
 
 pub mod appearance;
 pub mod error;
@@ -27,11 +31,17 @@ pub mod wayland_blur;
 #[cfg(feature = "island-peer")]
 pub mod island_peer;
 
+#[cfg(feature = "lens")]
+pub mod lens;
+
 #[cfg(feature = "notification-history")]
 pub mod notification_history;
 
 #[cfg(feature = "snake-progress")]
 pub mod snake_progress;
+
+#[cfg(feature = "silk-progress")]
+pub mod silk_progress;
 
 #[cfg(all(
     test,

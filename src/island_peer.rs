@@ -11,6 +11,7 @@ use gtk::glib::Variant;
 use gtk::prelude::*;
 
 use crate::Error;
+use crate::motion::{GATHER, SPREAD, SpringTuning};
 
 const DBUS_NAME: &str = "org.freedesktop.DBus";
 const DBUS_PATH: &str = "/org/freedesktop/DBus";
@@ -485,6 +486,24 @@ fn slot_x_in_ordered(
     -total_w * 0.5 + left_span + ordered[own_idx].1.target_width * 0.5
 }
 
+/// Spring for sliding aside when the peers change from `before` to `after`.
+///
+/// Every island grows with [`SPREAD`] and shrinks with [`GATHER`], so its neighbours move the same
+/// way and the gap between them holds.
+pub fn slide_tuning(before: &[PeerSlot], after: &[PeerSlot]) -> SpringTuning {
+    let room = |peers: &[PeerSlot], role: IslandRole| {
+        peers
+            .iter()
+            .find(|p| p.role == role && p.state.visible && !p.state.minimized)
+            .map_or(0.0, |p| p.state.target_width)
+    };
+    let change = [IslandRole::Reisland, IslandRole::Janodi, IslandRole::Jamewi]
+        .into_iter()
+        .map(|role| room(after, role) - room(before, role))
+        .fold(0.0_f64, |most, c| if c.abs() > most.abs() { c } else { most });
+    if change < 0.0 { GATHER } else { SPREAD }
+}
+
 /// Compute target placement for an island when coordinating with zero, one, or multiple peers
 /// (`ReIsland`, `JAMeWi`, `JANODI`).
 ///
@@ -857,6 +876,24 @@ fn query_peer_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbours_slide_at_the_pace_of_the_island_that_changed() {
+        let slot = |role, target_width| PeerSlot {
+            role,
+            state: IslandSlotState { visible: true, shown_at_us: 1, target_width, minimized: false },
+        };
+        let pill = slot(IslandRole::Janodi, 180.0);
+        let card = slot(IslandRole::Janodi, 380.0);
+        let song = slot(IslandRole::Jamewi, 336.0);
+        assert_eq!(slide_tuning(&[], &[pill]), SPREAD);
+        assert_eq!(slide_tuning(&[pill, song], &[card, song]), SPREAD);
+        assert_eq!(slide_tuning(&[card], &[pill]), GATHER);
+        assert_eq!(slide_tuning(&[card], &[]), GATHER);
+        assert_eq!(slide_tuning(&[card], &[card, song]), SPREAD);
+        assert_eq!(slide_tuning(&[card, song], &[card]), GATHER);
+        assert_eq!(slide_tuning(&[card, song], &[pill, song]), GATHER);
+    }
 
     #[test]
     fn earlier_island_wins_left_slot_and_ties_break_deterministically() {

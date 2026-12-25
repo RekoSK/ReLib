@@ -46,6 +46,14 @@ pub fn ease_dt(value: &mut f64, goal: f64, rate: f64, dt: f64) -> bool {
     ease(value, goal, exp_blend(rate, dt))
 }
 
+/// Spring frequency and damping ratio, for [`Spring::advance_damped`].
+pub type SpringTuning = (f64, f64);
+
+/// An island that grows, and its neighbours making room, all use `SPREAD`. When it shrinks they
+/// all use `GATHER`. Sharing them keeps the gap between islands steady while they move.
+pub const SPREAD: SpringTuning = (19.0, 0.74);
+pub const GATHER: SpringTuning = (17.5, 0.90);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pub value: f64,
@@ -127,6 +135,16 @@ impl Spring {
         true
     }
 
+    /// Snap a spring measured in logical pixels once the rest of its travel is too small to see,
+    /// so that an animation does not keep redrawing identical frames. Returns whether it moves.
+    pub fn settle_pixels(&mut self) -> bool {
+        if (self.value - self.goal).abs() < 0.04 && self.velocity.abs() < 1.5 {
+            self.snap(self.goal);
+            return false;
+        }
+        true
+    }
+
     pub fn snap(&mut self, goal: f64) {
         *self = Self::at(goal);
     }
@@ -186,6 +204,23 @@ mod tests {
 
         assert!((one_step.value - ten_steps.value).abs() < 1e-9);
         assert!((one_step.velocity - ten_steps.velocity).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pixel_springs_rest_on_their_goal_soon_after_they_stop_moving_visibly() {
+        let run = |settle: bool| {
+            let mut spring = Spring { value: 80.0, velocity: 0.0, goal: 372.0 };
+            for frame in 1..600 {
+                let mut moving = spring.advance_damped(1.0 / 144.0, SPREAD.0, SPREAD.1);
+                moving &= !settle || spring.settle_pixels();
+                if !moving {
+                    assert_eq!(spring.value, 372.0);
+                    return frame;
+                }
+            }
+            panic!("spring did not settle");
+        };
+        assert!(run(true) * 4 < run(false) * 3, "{} of {}", run(true), run(false));
     }
 
     #[test]
