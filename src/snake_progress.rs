@@ -1,4 +1,5 @@
-//! Material-style wavy progress indicator shared across JAMeWi, JANODI, ReIsland, and ReCircles.
+//! Material-style wavy progress indicator, kept for compatibility with ReLib 2.0 and earlier.
+//! New code should use [`crate::silk_progress`], which JAMeWi, JANODI, ReIsland and ReCircles do.
 //!
 //! The timing and easing of the indeterminate sweep animation were inspired by Material Components
 //! for Android. This Rust and Cairo implementation was written independently.

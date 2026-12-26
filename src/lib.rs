@@ -16,10 +16,13 @@
 //!   edge light and blur region, for JAMeWi, JANODI, ReIsland and ReCircles.
 //! - `notification_history` (`notification-history` feature): shared notification-history data
 //!   format and `dev.rekosk.Janodi` D-Bus client/watcher for JANODI, ReIsland, and ReCircles.
-//! - `snake_progress` (`snake-progress` feature): determinate and indeterminate wavy progress
-//!   rendering and animation for JAMeWi, JANODI, ReIsland, and ReCircles.
 //! - `silk_progress` (`silk-progress` feature): flat progress bar that opens into flowing ribbons
-//!   while active, for ReIsland's battery meter on the charger.
+//!   while active, with known and unknown totals, for JAMeWi, JANODI, ReIsland, and ReCircles.
+//! - `snake_progress` (`snake-progress` feature): the earlier wavy progress bar, deprecated and
+//!   kept only for compatibility.
+
+// The tests still cover the deprecated snake bar.
+#![cfg_attr(test, allow(deprecated))]
 
 pub mod appearance;
 pub mod error;
@@ -38,6 +41,7 @@ pub mod lens;
 pub mod notification_history;
 
 #[cfg(feature = "snake-progress")]
+#[deprecated(since = "2.1.0", note = "use `silk_progress` instead")]
 pub mod snake_progress;
 
 #[cfg(feature = "silk-progress")]
@@ -48,6 +52,7 @@ pub mod silk_progress;
     feature = "wayland-blur",
     feature = "island-peer",
     feature = "notification-history",
+    feature = "silk-progress",
     feature = "snake-progress"
 ))]
 mod perf_bench;

@@ -6,6 +6,7 @@ use crate::island_peer::{
 };
 use crate::motion::Spring;
 use crate::notification_history::{HistoryEntry, parse_history_json};
+use crate::silk_progress::{SilkBar, SilkFlow, SilkMotion};
 use crate::snake_progress::{SnakeBar, SnakeSweep, SnakeWave};
 use crate::wayland_blur::{RegionScratch, clamped_rounded_rect_region, rounded_rect_region};
 use gtk::cairo::{Context, Format, ImageSurface};
@@ -278,6 +279,39 @@ fn perf_bench_suite() {
             bar.draw_indeterminate(&cr, &sweep).unwrap();
         }
         golden_surface("snake_bar_indeterminate", &mut gsurf, &mut diffs);
+    }
+
+    // Silk at the same size, with a known and an unknown total.
+    let silk = SilkBar {
+        x: 10.0,
+        center_y: 24.0,
+        width: 400.0,
+        height: 6.0,
+        accent: palette.accent_apps,
+        accent_opacity: 0.90,
+        track: palette.text_suggestion,
+        track_opacity: 0.16,
+        opacity: 1.0,
+    };
+    for (name, progress) in [
+        ("silk_bar_determinate", Some(0.62)),
+        ("silk_bar_indeterminate", None),
+    ] {
+        let mut motion = SilkMotion::default();
+        motion.retarget(progress, SilkFlow::Running, false);
+        motion.advance(1.0);
+        let mut gsurf = ImageSurface::create(Format::ARgb32, 420, 48).unwrap();
+        silk.draw(&Context::new(&gsurf).unwrap(), &motion).unwrap();
+        golden_surface(name, &mut gsurf, &mut diffs);
+        results.push(run_bench_iters(name, 50, 2000, |_| {
+            let cr = Context::new(&surf).unwrap();
+            cr.set_operator(gtk::cairo::Operator::Source);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+            cr.paint().unwrap();
+            cr.set_operator(gtk::cairo::Operator::Over);
+            motion.advance(1.0 / 144.0);
+            silk.draw(&cr, &motion).unwrap();
+        }));
     }
 
     // 4. blur_rounded_rect (Region vs Scratch)
