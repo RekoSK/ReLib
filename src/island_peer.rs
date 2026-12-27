@@ -26,6 +26,11 @@ pub const CIRCLE_RADIUS: f64 = CIRCLE_SIZE * 0.5;
 pub const ISLAND_GAP: f64 = 12.0;
 pub const MINIMIZED_WIDTH: f64 = 108.0;
 pub const MINIMIZED_VISIBLE_HEIGHT: f64 = 14.0;
+/// Full height of a minimized island. All but [`MINIMIZED_VISIBLE_HEIGHT`] is above the screen.
+pub const MINIMIZED_HEIGHT: f64 = 32.0;
+pub const MINIMIZED_TOP_Y: f64 = MINIMIZED_VISIBLE_HEIGHT - MINIMIZED_HEIGHT;
+/// How much wider the lip at the top edge gets for each further island rolled into it.
+pub const DOCK_STEP: f64 = 36.0;
 pub const UNDER_MINIMIZED_GAP: f64 = 8.0;
 pub const UNDER_MINIMIZED_TOP: f64 = MINIMIZED_VISIBLE_HEIGHT + UNDER_MINIMIZED_GAP;
 
@@ -484,6 +489,44 @@ fn slot_x_in_ordered(
         .map(|(_, s)| s.target_width + gap)
         .sum();
     -total_w * 0.5 + left_span + ordered[own_idx].1.target_width * 0.5
+}
+
+/// The lip at the top edge, shared by every minimized island. One of them draws it for all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dock {
+    /// How many islands are rolled into the lip, including this one.
+    pub islands: usize,
+    /// `true` for the one island that draws the lip and answers the pointer.
+    pub leads: bool,
+}
+
+impl Dock {
+    /// The lip this island is part of, or `None` while it is not minimized.
+    pub fn of(own_role: IslandRole, own: IslandSlotState, peers: &[PeerSlot]) -> Option<Self> {
+        if !own.is_docked_top() {
+            return None;
+        }
+        let mut dock = Self { islands: 1, leads: true };
+        for peer in peers.iter().filter(|p| p.role != own_role && p.state.is_docked_top()) {
+            dock.islands += 1;
+            dock.leads &= own_role.tie_rank() < peer.role.tie_rank();
+        }
+        Some(dock)
+    }
+
+    pub fn width(self) -> f64 {
+        MINIMIZED_WIDTH + DOCK_STEP * self.islands.saturating_sub(1) as f64
+    }
+}
+
+/// Whether a peer rolled back out of the lip, which takes every other island out with it.
+/// A peer that closes while it is minimized leaves the others where they are.
+pub fn dock_opened(before: &[PeerSlot], after: &[PeerSlot]) -> bool {
+    before.iter().filter(|p| p.state.is_docked_top()).any(|was| {
+        after
+            .iter()
+            .any(|now| now.role == was.role && now.state.occupies_horizontal_row())
+    })
 }
 
 /// Spring for sliding aside when the peers change from `before` to `after`.
@@ -998,6 +1041,34 @@ mod tests {
         let exit_x = compute_exit_circle_x_offset(200, jamewi_expanded, janodi_cfg).unwrap();
         assert!((exit_x - -(340.0 * 0.5 + ISLAND_GAP + CIRCLE_RADIUS)).abs() < 1e-6);
         assert!(compute_exit_circle_x_offset(200, jamewi_min, janodi_cfg).is_none());
+    }
+
+    #[test]
+    fn minimized_islands_share_one_lip_and_leave_it_together() {
+        let slot = |role, visible, minimized| PeerSlot {
+            role,
+            state: IslandSlotState { visible, shown_at_us: 1, target_width: 120.0, minimized },
+        };
+        let (re, ja, jn) = (IslandRole::Reisland, IslandRole::Jamewi, IslandRole::Janodi);
+        let docked = slot(re, true, true).state;
+
+        assert_eq!(Dock::of(re, slot(re, true, false).state, &[slot(ja, true, true)]), None);
+        let alone = Dock::of(ja, docked, &[slot(re, true, false), slot(jn, false, true)]).unwrap();
+        assert_eq!(alone, Dock { islands: 1, leads: true });
+        assert_eq!(alone.width(), MINIMIZED_WIDTH);
+
+        // Exactly one of any number of rolled islands leads, and all agree on the width.
+        let all = [slot(re, true, true), slot(ja, true, true), slot(jn, true, true)];
+        let docks = [re, ja, jn].map(|role| Dock::of(role, docked, &all).unwrap());
+        assert_eq!(docks.map(|d| d.leads), [true, false, false]);
+        assert!(docks.iter().all(|d| d.width() == MINIMIZED_WIDTH + DOCK_STEP * 2.0));
+
+        let rolled = [slot(ja, true, true), slot(jn, true, false)];
+        assert!(dock_opened(&rolled, &[slot(ja, true, false), slot(jn, true, false)]));
+        assert!(!dock_opened(&rolled, &rolled));
+        // Its music stopped, or it was never rolled up.
+        assert!(!dock_opened(&rolled, &[slot(ja, false, false), slot(jn, true, false)]));
+        assert!(!dock_opened(&[slot(ja, false, false)], &[slot(ja, true, false)]));
     }
 
     #[test]
